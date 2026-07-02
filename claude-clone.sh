@@ -152,12 +152,18 @@ ok "Copied"
 # ── 2. Give the copy its own identity (CFBundleIdentifier is the key step) ───
 # Without a unique CFBundleIdentifier, macOS merges both apps into one Dock slot
 # and routes notifications to whichever opened last.
+#
+# IMPORTANT: do NOT change CFBundleName. Electron derives the helper-app name
+# from CFBundleName ("<CFBundleName> Helper.app"), so renaming it makes Electron
+# hunt for "<NAME> Helper.app" while the bundled helpers are still named
+# "Claude Helper.app" — the app then crashes on launch with
+# "FATAL … Unable to find helper app". The user-facing name comes from
+# CFBundleDisplayName, so we set that instead and leave CFBundleName untouched.
 info "Setting bundle identity"
-/usr/libexec/PlistBuddy -c "Set :CFBundleName '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName '$NAME'" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier '$BUNDLE_ID'" "$PLIST"
-ok "Identity set (name=\"$NAME\", id=$BUNDLE_ID)"
+ok "Identity set (display name=\"$NAME\", id=$BUNDLE_ID)"
 
 # ── 3. Optional custom icon ───────────────────────────────────────────────────
 if [[ -n "$ICON" ]]; then
