@@ -9,6 +9,8 @@
 # Usage:
 #   ./claude-clone.sh --name "Claude Work"
 #   ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work.icns
+#   ./claude-clone.sh --name "Claude Work" --color blue
+#   ./claude-clone.sh --name "Claude Work" --color random
 #   ./claude-clone.sh --name "Claude Work" --update
 #   ./claude-clone.sh --cli claude-work
 #   ./claude-clone.sh --list
@@ -17,6 +19,10 @@
 # Options:
 #   --name NAME       Name of the new app, e.g. "Claude Work"  [required]
 #   --icon PATH       Custom .icns icon for the new app
+#   --color COLOR     Recolor the Claude icon: a name (red, orange, yellow,
+#                     green, teal, cyan, blue, indigo, purple, magenta, pink),
+#                     a hue in degrees (0-359), or "random". Needs the Swift
+#                     toolchain (Xcode Command Line Tools); skipped if absent.
 #   --data-dir PATH   Config dir (default: ~/Library/Application Support/<Name>)
 #   --source PATH     Source app (default: /Applications/Claude.app)
 #   --update          Re-clone after a Claude update (replaces the existing copy)
@@ -33,6 +39,7 @@ set -euo pipefail
 SOURCE_APP="/Applications/Claude.app"
 NAME=""
 ICON=""
+COLOR=""
 DATA_DIR=""
 UPDATE=0
 NO_WRAP=0
@@ -51,6 +58,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --name)      NAME="${2:-}";       shift 2 ;;
     --icon)      ICON="${2:-}";       shift 2 ;;
+    --color)     COLOR="${2:-}";      shift 2 ;;
     --data-dir)  DATA_DIR="${2:-}";   shift 2 ;;
     --source)    SOURCE_APP="${2:-}"; shift 2 ;;
     --update)    UPDATE=1;            shift   ;;
@@ -125,6 +133,25 @@ fi
 # ── validate ──────────────────────────────────────────────────────────────────
 [[ -n "$NAME" ]] || die "--name is required (e.g. --name \"Claude Work\")"
 [[ -d "$SOURCE_APP" ]] || die "source app not found: $SOURCE_APP (use --source PATH)"
+[[ -n "$ICON" && -n "$COLOR" ]] \
+  && die "--icon and --color are mutually exclusive (a supplied icon is used as-is)"
+
+# Resolve --color to a hue-rotation angle in degrees. Claude's icon is orange at
+# ~17°, near the hue-wheel origin, so CIHueAdjust's rotation angle ≈ the target
+# hue (measured empirically). We therefore map each color name straight to its
+# hue: "orange" is a no-op, "red" needs an almost-full turn. "random" picks any.
+COLOR_ANGLE=""
+if [[ -n "$COLOR" ]]; then
+  case "$(echo "$COLOR" | tr '[:upper:]' '[:lower:]')" in
+    orange)  COLOR_ANGLE=0   ;;  yellow)  COLOR_ANGLE=55  ;;  lime)    COLOR_ANGLE=90  ;;
+    green)   COLOR_ANGLE=130 ;;  teal)    COLOR_ANGLE=175 ;;  cyan)    COLOR_ANGLE=190 ;;
+    blue)    COLOR_ANGLE=220 ;;  indigo)  COLOR_ANGLE=250 ;;  purple)  COLOR_ANGLE=290 ;;
+    magenta) COLOR_ANGLE=315 ;;  pink)    COLOR_ANGLE=335 ;;  red)     COLOR_ANGLE=355 ;;
+    random)  COLOR_ANGLE=$(( RANDOM % 360 )) ;;
+    ''|*[!0-9]*) die "unknown --color '$COLOR' (use a color name, 0-359, or random)" ;;
+    *)       COLOR_ANGLE=$(( COLOR % 360 )) ;;   # bare number = hue in degrees
+  esac
+fi
 
 TARGET_APP="/Applications/${NAME}.app"
 : "${DATA_DIR:=$HOME/Library/Application Support/${NAME}}"
@@ -177,6 +204,67 @@ if [[ -n "$ICON" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile '${icon_key}'" "$PLIST" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$PLIST" 2>/dev/null || true
   ok "Icon set from $(basename "$ICON")"
+fi
+
+# ── 3b. Optional icon recolor (--color) ───────────────────────────────────────
+# Hue-rotate the real Claude icon so the clone still looks like Claude but is
+# instantly distinguishable. Pipeline is all built-in macOS tools except the
+# recolor itself, which uses Swift + Core Image; if Swift is missing we warn
+# and keep the original icon rather than failing the whole clone.
+if [[ -n "$COLOR_ANGLE" ]]; then
+  if ! command -v swift >/dev/null 2>&1; then
+    info "Skipping --color: Swift toolchain not found (install Xcode Command Line Tools)"
+  else
+    info "Recoloring icon (--color $COLOR, hue +${COLOR_ANGLE}°)"
+    icon_key=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PLIST" 2>/dev/null || echo "electron")
+    icon_key="${icon_key%.icns}"
+    src_icns="$TARGET_APP/Contents/Resources/${icon_key}.icns"
+    if [[ ! -f "$src_icns" ]]; then
+      info "Skipping --color: no ${icon_key}.icns in bundle to recolor"
+    else
+      work=$(mktemp -d)
+      cat > "$work/recolor.swift" <<'SWIFT'
+import Foundation
+import CoreImage
+import AppKit
+let a = CommandLine.arguments
+guard a.count == 4, let deg = Double(a[3]),
+      let img = CIImage(contentsOf: URL(fileURLWithPath: a[1])) else { exit(1) }
+let f = CIFilter(name: "CIHueAdjust")!
+f.setValue(img, forKey: kCIInputImageKey)
+f.setValue(deg * Double.pi / 180.0, forKey: kCIInputAngleKey)
+guard let out = f.outputImage,
+      let cg = CIContext().createCGImage(out, from: img.extent),
+      let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+      else { exit(1) }
+try png.write(to: URL(fileURLWithPath: a[2]))
+SWIFT
+      # extract → recolor master → regenerate every size → rebuild .icns
+      if iconutil -c iconset "$src_icns" -o "$work/in.iconset" 2>/dev/null \
+         && master=$(ls -S "$work/in.iconset"/*.png 2>/dev/null | head -1) \
+         && [[ -n "$master" ]] \
+         && swift "$work/recolor.swift" "$master" "$work/master.png" "$COLOR_ANGLE" 2>/dev/null; then
+        mkdir -p "$work/out.iconset"
+        for spec in "16:icon_16x16" "32:icon_16x16@2x" "32:icon_32x32" "64:icon_32x32@2x" \
+                    "128:icon_128x128" "256:icon_128x128@2x" "256:icon_256x256" \
+                    "512:icon_256x256@2x" "512:icon_512x512" "1024:icon_512x512@2x"; do
+          px="${spec%%:*}"; nm="${spec##*:}"
+          sips -z "$px" "$px" "$work/master.png" --out "$work/out.iconset/${nm}.png" >/dev/null 2>&1 || true
+        done
+        if iconutil -c icns "$work/out.iconset" -o "$src_icns" 2>/dev/null; then
+          # force the loose .icns to win over any asset-catalog icon
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile '${icon_key}'" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$PLIST" 2>/dev/null || true
+          ok "Icon recolored (${COLOR})"
+        else
+          info "Skipping --color: could not rebuild .icns"
+        fi
+      else
+        info "Skipping --color: icon recolor step failed"
+      fi
+      rm -rf "$work"
+    fi
+  fi
 fi
 
 # ── 4. Wrapper executable ─────────────────────────────────────────────────────
