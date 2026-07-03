@@ -28,6 +28,18 @@ A macOS `.app` is just a folder. Its identity lives in `Contents/Info.plist`. Du
 
 ---
 
+## No Terminal? Use the app (easiest)
+
+If you'd rather not touch the command line, build the double-clickable installer once and hand it to anyone:
+
+```bash
+./gui/build-gui.sh          # creates "Claude Cloner.app"
+```
+
+Double-click **Claude Cloner.app**, type a name, pick an icon color, and it does the rest — no flags, no Terminal. (On a downloaded copy, the first launch is right-click → **Open**, since it isn't notarized.) Under the hood it just runs `claude-clone.sh` with the choices you made.
+
+---
+
 ## Quick start
 
 ```bash
@@ -45,7 +57,13 @@ After the script finishes, open the new app from Finder, Spotlight, or the Dock 
 open "/Applications/Claude Work.app"
 ```
 
-Optional: add a custom icon:
+Optional: recolor the icon so the two apps are easy to tell apart at a glance:
+
+```bash
+./claude-clone.sh --name "Claude Work" --color blue     # or green, purple, random, a hue 0-359…
+```
+
+Or supply your own icon:
 
 ```bash
 ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work-icon.icns
@@ -63,10 +81,10 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 ## What the script does
 
 1. Copies `/Applications/Claude.app` → `/Applications/<name>.app`
-2. Rewrites `CFBundleName`, `CFBundleDisplayName`, `CFBundleIdentifier` in `Info.plist`
-3. Swaps in your `.icns` icon (optional; handles the asset-catalog edge case)
+2. Sets `CFBundleDisplayName` + a unique `CFBundleIdentifier` in `Info.plist` (leaves `CFBundleName` untouched — Electron derives its helper-app names from it)
+3. Swaps in your `.icns` icon or hue-rotates Claude's own icon (optional; handles the asset-catalog edge case)
 4. **Wraps the executable** — replaces the real binary with a shell script that always passes `--user-data-dir` on launch (this is what makes Finder/Dock/Spotlight work without flags; the original binary is preserved as `<exe>.real`)
-5. Re-signs the bundle ad-hoc (`codesign --force --deep --sign -`)
+5. Re-signs the bundle ad-hoc, **inside-out** (deepest nested code first, outer app last — `codesign --deep` is deprecated for signing and mis-orders nested helpers)
 6. Refreshes the Launch Services and icon caches, restarts Dock and Finder
 
 ---
@@ -77,6 +95,7 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 |------|---------|-------------|
 | `--name NAME` | — | Name of the new app, e.g. `"Claude Work"` (**required**) |
 | `--icon PATH` | none | Custom `.icns` icon |
+| `--color COLOR` | none | Recolor Claude's icon: a name (`blue`, `green`, `purple`, `red`, `teal`, `cyan`, `indigo`, `magenta`, `pink`, `yellow`, `orange`), a hue `0-359`, or `random`. Mutually exclusive with `--icon`; needs the Swift toolchain (skipped if absent) |
 | `--data-dir PATH` | `~/Library/Application Support/<Name>` | Config directory for the new app |
 | `--source PATH` | `/Applications/Claude.app` | Source app to clone from |
 | `--update` | off | Replace an existing copy (use after each Claude release) |
