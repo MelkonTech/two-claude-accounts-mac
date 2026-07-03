@@ -1,0 +1,5 @@
+# Built GUI installer (produced by gui/build-gui.sh)
+Claude Cloner.app/
+
+# macOS cruft
+.DS_Store

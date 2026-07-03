@@ -67,7 +67,7 @@ while [[ $# -gt 0 ]]; do
     --list)      LIST_MODE=1;         shift   ;;
     --remove)    REMOVE_NAME="${2:-}";shift 2 ;;
     -h|--help)
-      grep '^#' "$0" | sed -n '/^# Usage/,/^# It edits/{ /^#/p }' | sed 's/^# \{0,2\}//'
+      grep '^#' "$0" | sed -n '/^# Usage/,/^# It edits/{/^#/p;}' | sed 's/^# \{0,2\}//'
       exit 0 ;;
     *) die "unknown option: $1 (run with --help)" ;;
   esac
