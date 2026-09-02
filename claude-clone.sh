@@ -152,8 +152,17 @@ ok "Copied"
 # ── 2. Give the copy its own identity (CFBundleIdentifier is the key step) ───
 # Without a unique CFBundleIdentifier, macOS merges both apps into one Dock slot
 # and routes notifications to whichever opened last.
+#
+# CFBundleName is deliberately left UNTOUCHED. Electron resolves its helper
+# process bundles (Contents/Frameworks/Claude Helper*.app) at *launch time*
+# using the running app's own CFBundleName, not the .app folder name and not
+# CFBundleExecutable. Renaming it (e.g. to "Claude Work") makes Electron look
+# for a "Claude Work Helper.app" that was never created, and the app dies
+# immediately with `electron_main_delegate_mac.mm: Unable to find helper app`
+# — silently, with no dialog and no crash report. This is the #1 cause of "the
+# clone doesn't open." CFBundleDisplayName (below) is what Finder/Spotlight/
+# Dock actually display, so the visible name is unaffected.
 info "Setting bundle identity"
-/usr/libexec/PlistBuddy -c "Set :CFBundleName '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName '$NAME'" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier '$BUNDLE_ID'" "$PLIST"
@@ -196,11 +205,13 @@ fi
 
 # ── 5. Re-sign ad-hoc (must run after ALL bundle edits, including wrapper) ───
 # Sign INSIDE-OUT, deepest nested code first, the outer .app last. Apple has
-# deprecated `codesign --deep` for signing — it silently mis-orders or skips
+# deprecated `codesign --deep` for signing — it can silently mis-order or skip
 # nested helpers, leaving Anthropic's Developer-ID + hardened-runtime signature
-# on a helper under an ad-hoc parent. That mismatch is what produces the
-# "broken code signature / unable to find helper app (Electron FATAL)" crash.
-# Signing each component explicitly, innermost first, avoids it entirely.
+# on a helper under an ad-hoc parent, which fails Gatekeeper/AMFI validation at
+# launch. Signing each component explicitly, innermost first, avoids that.
+# (Note: this is a *separate* failure mode from the CFBundleName pitfall in
+# step 2 above — both can independently produce a silent launch failure, so
+# both are guarded against here.)
 info "Re-signing ad-hoc (inside-out)"
 # 5a. nested frameworks
 while IFS= read -r -d '' fw; do
@@ -230,7 +241,36 @@ info "Refreshing Launch Services and icon caches"
 killall Dock Finder 2>/dev/null || true
 ok "Caches refreshed"
 
-# ── 7. Done ───────────────────────────────────────────────────────────────────
+# ── 7. Smoke test ──────────────────────────────────────────────────────────────
+# Actually launch the clone for a couple seconds and check it's still alive.
+# A broken clone (CFBundleName mismatch, bad signature, etc.) crashes within
+# milliseconds with no dialog and no crash report — this is the only reliable
+# way to catch that here instead of a colleague hitting it cold.
+info "Smoke-testing launch"
+SMOKE_LOG="$(mktemp -t claude-clone-smoketest)"
+if [[ $NO_WRAP -eq 0 ]]; then
+  "$EXE_PATH" >"$SMOKE_LOG" 2>&1 &
+else
+  "$EXE_PATH" --user-data-dir="$DATA_DIR" >"$SMOKE_LOG" 2>&1 &
+fi
+SMOKE_PID=$!
+disown "$SMOKE_PID" 2>/dev/null || true
+sleep 2
+if kill -0 "$SMOKE_PID" 2>/dev/null; then
+  ok "Launches cleanly"
+  pkill -P "$SMOKE_PID" 2>/dev/null || true
+  kill "$SMOKE_PID" 2>/dev/null || true
+else
+  echo ""
+  echo "  ⚠ The app exited immediately after launch — it will fail to open from"
+  echo "    Finder/Dock too. Details from $SMOKE_LOG:"
+  echo ""
+  sed 's/^/    /' "$SMOKE_LOG" | tail -20
+  echo ""
+fi
+rm -f "$SMOKE_LOG"
+
+# ── 8. Done ───────────────────────────────────────────────────────────────────
 hr
 echo ""
 if [[ $NO_WRAP -eq 0 ]]; then

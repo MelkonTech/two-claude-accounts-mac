@@ -63,11 +63,14 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 ## What the script does
 
 1. Copies `/Applications/Claude.app` → `/Applications/<name>.app`
-2. Rewrites `CFBundleName`, `CFBundleDisplayName`, `CFBundleIdentifier` in `Info.plist`
+2. Rewrites `CFBundleDisplayName` and `CFBundleIdentifier` in `Info.plist` — **not** `CFBundleName` (see gotcha below)
 3. Swaps in your `.icns` icon (optional; handles the asset-catalog edge case)
 4. **Wraps the executable** — replaces the real binary with a shell script that always passes `--user-data-dir` on launch (this is what makes Finder/Dock/Spotlight work without flags; the original binary is preserved as `<exe>.real`)
-5. Re-signs the bundle ad-hoc (`codesign --force --deep --sign -`)
+5. Re-signs the bundle ad-hoc, inside-out — nested frameworks and helper apps first, the outer bundle last (`codesign --force --sign -` per component)
 6. Refreshes the Launch Services and icon caches, restarts Dock and Finder
+7. Launches the clone for a couple seconds as a smoke test, so a broken clone fails loudly here instead of silently in Finder later
+
+**Gotcha: don't rename `CFBundleName`.** Electron resolves its helper process bundles (`Contents/Frameworks/Claude Helper*.app`) at launch time using the running app's own `CFBundleName`, not the `.app` folder name. If you rename it (e.g. to `"Claude Work"`), Electron looks for a `"Claude Work Helper.app"` that was never created and the app dies instantly with `electron_main_delegate_mac.mm: Unable to find helper app` — silently, no dialog, no crash log. `CFBundleDisplayName` is what Finder/Spotlight/Dock actually show, so the visible name is unaffected by leaving `CFBundleName` alone. This is the most common reason a clone "just doesn't open."
 
 ---
 
@@ -213,7 +216,9 @@ cp -R "/Applications/Claude.app" "/Applications/Claude Work.app"
 plist="/Applications/Claude Work.app/Contents/Info.plist"
 
 # 2. Set identity
-/usr/libexec/PlistBuddy -c "Set :CFBundleName 'Claude Work'" "$plist"
+# Do NOT set CFBundleName — Electron uses it to find its own helper apps at
+# launch (see the gotcha above). Leave it as "Claude"; only rename the two
+# fields below.
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Claude Work'" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier 'com.anthropic.claude.work'" "$plist"
 
