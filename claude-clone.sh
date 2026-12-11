@@ -11,6 +11,8 @@
 #   ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work.icns
 #   ./claude-clone.sh --name "Claude Work" --tint red
 #   ./claude-clone.sh --name "Claude Work" --update
+#   ./claude-clone.sh --name "Claude Work" --tint red --auto-update
+#   ./claude-clone.sh --stop-auto-update "Claude Work"
 #   ./claude-clone.sh --cli claude-work
 #   ./claude-clone.sh --list
 #   ./claude-clone.sh --remove "Claude Work"
@@ -25,9 +27,11 @@
 #   --source PATH     Source app (default: /Applications/Claude.app)
 #   --update          Re-clone after a Claude update (replaces the existing copy)
 #   --no-wrap         Skip wrapper executable; print open command instead
+#   --auto-update     Rebuild this copy by itself whenever Claude updates
+#   --stop-auto-update NAME  Turn auto-update off for a copy (keeps the app)
 #   --cli ALIAS       Add a CLAUDE_CONFIG_DIR shell alias (no app cloning)
 #   --list            List all cloned Claude apps in /Applications
-#   --remove NAME     Remove a cloned app by name
+#   --remove NAME     Remove a cloned app by name (and its auto-update)
 #   -h, --help        Show this help
 #
 # It edits a COPY of your own Claude install. It does not modify the original
@@ -44,12 +48,44 @@ NO_WRAP=0
 CLI_ALIAS=""
 LIST_MODE=0
 REMOVE_NAME=""
+AUTO_UPDATE=0
+STOP_AUTO_NAME=""
+IF_CHANGED=0   # internal: used by the auto-update job
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '  → %s\n' "$*"; }
 ok()   { printf '  ✓ %s\n' "$*"; }
 hr()   { printf '%s\n' "────────────────────────────────────────────────"; }
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+AGENT_DIR="$HOME/Library/LaunchAgents"
+SUPPORT_DIR="$HOME/Library/Application Support/claude-clone"
+
+# "Claude Work" -> "claude-work"
+slugify() { echo "$1" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-'; }
+agent_label() { echo "local.claude-clone.$(slugify "$1")"; }
+agent_plist() { echo "$AGENT_DIR/$(agent_label "$1").plist"; }
+
+# Unload and delete the auto-update job for a copy, if there is one.
+remove_agent() {
+  local plist; plist=$(agent_plist "$1")
+  [[ -f "$plist" ]] || return 1
+  launchctl bootout "gui/$(id -u)" "$plist" 2>/dev/null || true
+  rm -f "$plist"
+}
+
+# Escape text for an XML plist.
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# True if the copy's main process is running.
+app_running() { pgrep -f "$1/Contents/MacOS/" >/dev/null 2>&1; }
+
+bundle_version() {
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null \
+    || true
+}
 
 # ── arg parsing ───────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
@@ -61,6 +97,9 @@ while [[ $# -gt 0 ]]; do
     --source)    SOURCE_APP="${2:-}"; shift 2 ;;
     --update)    UPDATE=1;            shift   ;;
     --no-wrap)   NO_WRAP=1;           shift   ;;
+    --auto-update) AUTO_UPDATE=1;     shift   ;;
+    --stop-auto-update) STOP_AUTO_NAME="${2:-}"; shift 2 ;;
+    --if-changed) IF_CHANGED=1;       shift   ;;
     --cli)       CLI_ALIAS="${2:-}";  shift 2 ;;
     --list)      LIST_MODE=1;         shift   ;;
     --remove)    REMOVE_NAME="${2:-}";shift 2 ;;
@@ -81,7 +120,9 @@ if [[ $LIST_MODE -eq 1 ]]; then
     [[ "$bid" == com.anthropic.claude.* && "$bid" != "com.anthropic.claude" ]] || continue
     disp=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' \
            "$app/Contents/Info.plist" 2>/dev/null || basename "$app" .app)
-    printf '  %s  [%s]\n' "$disp" "$app"
+    auto=""
+    [[ -f "$(agent_plist "$disp")" ]] && auto="  (auto-update on)"
+    printf '  %s  [%s]%s\n' "$disp" "$app" "$auto"
     found=1
   done
   [[ $found -eq 1 ]] || echo "No cloned Claude apps found in /Applications."
@@ -99,11 +140,21 @@ if [[ -n "$REMOVE_NAME" ]]; then
   printf 'Remove "%s" (%s)? [y/N] ' "$REMOVE_NAME" "$target"
   read -r ans
   [[ "$ans" =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
+  remove_agent "$REMOVE_NAME" && ok "Auto-update turned off"
   rm -rf "$target"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-    -u "$target" 2>/dev/null || true
+  "$LSREGISTER" -u "$target" 2>/dev/null || true
   killall Dock Finder 2>/dev/null || true
   ok "Removed $target"
+  exit 0
+fi
+
+# ── --stop-auto-update: remove the background job, keep the app ──────────────
+if [[ -n "$STOP_AUTO_NAME" ]]; then
+  if remove_agent "$STOP_AUTO_NAME"; then
+    ok "Auto-update turned off for \"$STOP_AUTO_NAME\""
+  else
+    echo "Auto-update was not on for \"$STOP_AUTO_NAME\"."
+  fi
   exit 0
 fi
 
@@ -133,11 +184,33 @@ fi
 [[ -d "$SOURCE_APP" ]] || die "source app not found: $SOURCE_APP (use --source PATH)"
 
 [[ -z "$ICON" || -z "$TINT" ]] || die "use either --icon or --tint, not both"
+if [[ -n "$ICON" ]]; then
+  [[ -f "$ICON" ]] || die "icon not found: $ICON"
+  ICON="$(cd "$(dirname "$ICON")" && pwd)/$(basename "$ICON")"   # absolute, for the job
+fi
 
 TARGET_APP="/Applications/${NAME}.app"
 : "${DATA_DIR:=$HOME/Library/Application Support/${NAME}}"
 PLIST="$TARGET_APP/Contents/Info.plist"
-BUNDLE_ID="com.anthropic.claude.$(echo "$NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
+BUNDLE_ID="com.anthropic.claude.$(slugify "$NAME")"
+
+# ── --if-changed (auto-update job): rebuild only when Claude has a new version ─
+if [[ $IF_CHANGED -eq 1 ]]; then
+  [[ -d "$TARGET_APP" ]] || { echo "$(date): $TARGET_APP is gone; nothing to do"; exit 0; }
+  [[ "$(bundle_version "$SOURCE_APP")" != "$(bundle_version "$TARGET_APP")" ]] || exit 0
+  echo "$(date): Claude changed ($(bundle_version "$TARGET_APP") -> $(bundle_version "$SOURCE_APP"))"
+  sleep 30   # let Claude's own updater finish replacing the app
+  if app_running "$TARGET_APP"; then
+    echo "$(date): \"$NAME\" is open; will retry later"
+    osascript -e "display notification \"Quit ${NAME//\"/} so it can update to the new Claude version.\" with title \"Claude update waiting\"" 2>/dev/null || true
+    exit 0
+  fi
+  UPDATE=1
+fi
+
+if [[ $UPDATE -eq 1 && -d "$TARGET_APP" ]] && app_running "$TARGET_APP"; then
+  die "\"$NAME\" is open — quit it first, then re-run"
+fi
 
 hr
 echo ""
@@ -372,12 +445,55 @@ ok "Signed (inside-out) and verified"
 
 # ── 6. Refresh caches ─────────────────────────────────────────────────────────
 info "Refreshing Launch Services and icon caches"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
-  -f "$TARGET_APP" 2>/dev/null || true
+"$LSREGISTER" -f "$TARGET_APP" 2>/dev/null || true
 killall Dock Finder 2>/dev/null || true
 ok "Caches refreshed"
 
-# ── 7. Done ───────────────────────────────────────────────────────────────────
+# ── 7. Optional: auto-update job ──────────────────────────────────────────────
+# A LaunchAgent that runs this script with --update --if-changed whenever
+# Claude.app changes (plus every 30 minutes, in case a change was missed or the
+# copy was open). It does nothing unless Claude's version differs from the copy's.
+if [[ $AUTO_UPDATE -eq 1 ]]; then
+  info "Turning on auto-update"
+  mkdir -p "$SUPPORT_DIR" "$AGENT_DIR" "$HOME/Library/Logs"
+  # Keep a stable copy of this script for the job to run.
+  self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  job_script="$SUPPORT_DIR/claude-clone.sh"
+  [[ "$self" == "$job_script" ]] || cp "$self" "$job_script"
+  chmod +x "$job_script"
+
+  job_args=(/bin/bash "$job_script" --name "$NAME" --data-dir "$DATA_DIR"
+            --source "$SOURCE_APP" --update --if-changed)
+  [[ -n "$TINT" ]] && job_args+=(--tint "$TINT")
+  [[ -n "$ICON" && -z "$TINT" ]] && job_args+=(--icon "$ICON")
+  [[ $NO_WRAP -eq 1 ]] && job_args+=(--no-wrap)
+
+  agent=$(agent_plist "$NAME")
+  log="$HOME/Library/Logs/claude-clone-$(slugify "$NAME").log"
+  {
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+      '<plist version="1.0"><dict>' \
+      "  <key>Label</key><string>$(xml "$(agent_label "$NAME")")</string>" \
+      '  <key>ProgramArguments</key><array>'
+    for a in "${job_args[@]}"; do printf '    <string>%s</string>\n' "$(xml "$a")"; done
+    printf '%s\n' '  </array>' \
+      '  <key>WatchPaths</key><array>' \
+      "    <string>$(xml "$SOURCE_APP/Contents/Info.plist")</string>" \
+      '  </array>' \
+      '  <key>StartInterval</key><integer>1800</integer>' \
+      '  <key>RunAtLoad</key><true/>' \
+      "  <key>StandardOutPath</key><string>$(xml "$log")</string>" \
+      "  <key>StandardErrorPath</key><string>$(xml "$log")</string>" \
+      '</dict></plist>'
+  } > "$agent"
+  plutil -lint "$agent" >/dev/null || die "could not write a valid $agent"
+  launchctl bootout "gui/$(id -u)" "$agent" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$agent" || die "launchctl could not load $agent"
+  ok "Auto-update on (log: $log)"
+fi
+
+# ── 8. Done ───────────────────────────────────────────────────────────────────
 hr
 echo ""
 if [[ $NO_WRAP -eq 0 ]]; then
@@ -394,6 +510,11 @@ echo "  Config dir: $DATA_DIR"
 echo "  First launch: run /login inside Claude Code, or sign in via the app."
 echo ""
 echo "  Heads up:"
-echo "    • Re-run with --update after each Claude release to keep the copy current."
+if [[ $AUTO_UPDATE -eq 1 || $IF_CHANGED -eq 1 ]]; then
+  echo "    • Auto-update is on: this copy is rebuilt after each Claude update."
+  echo "      Turn it off with: $0 --stop-auto-update \"$NAME\""
+else
+  echo "    • Re-run with --update after each Claude release (or add --auto-update)."
+fi
 echo "    • If a fresh login routes to the wrong window, fully quit the other Claude first."
 echo ""

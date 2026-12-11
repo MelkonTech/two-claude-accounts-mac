@@ -59,6 +59,14 @@ Or keep the Claude icon and just change its color, so you can tell the apps apar
 
 `--tint` takes a color name (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `gray`), a hex color like `#c0392b`, or a hue in degrees (0–360). It needs Swift, which comes with the Xcode Command Line Tools.
 
+Keep the copy up to date automatically after each Claude update:
+
+```bash
+./claude-clone.sh --name "Claude Work" --tint red --auto-update
+```
+
+This installs a small background job (a LaunchAgent) that rebuilds the copy with the same options whenever Claude updates. It checks when Claude's app changes, every 30 minutes, and at login, and does nothing unless Claude's version differs from the copy's. If the copy is open, it shows a notification and tries again after you quit it. Your logins and settings live in the config dir, so a rebuild doesn't sign you out. The Dock and Finder restart briefly after each rebuild. Turn it off with `./claude-clone.sh --stop-auto-update "Claude Work"`; `--remove` also turns it off. The log is in `~/Library/Logs/claude-clone-<name>.log`.
+
 Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 
 ```bash
@@ -90,9 +98,11 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 | `--source PATH` | `/Applications/Claude.app` | Source app to clone from |
 | `--update` | off | Replace an existing copy (use after each Claude release) |
 | `--no-wrap` | off | Skip the launcher wrapper; print the `open --args` command instead |
+| `--auto-update` | off | Rebuild the copy by itself after each Claude update |
+| `--stop-auto-update NAME` | — | Turn auto-update off for a copy (keeps the app) |
 | `--cli ALIAS` | — | Add a `CLAUDE_CONFIG_DIR` shell alias only (no app cloning) |
 | `--list` | — | List all cloned Claude apps in `/Applications` |
-| `--remove NAME` | — | Remove a cloned app by name (prompts for confirmation) |
+| `--remove NAME` | — | Remove a cloned app by name and its auto-update (prompts for confirmation) |
 | `-h, --help` | — | Show usage |
 
 ---
