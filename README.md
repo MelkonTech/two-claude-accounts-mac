@@ -51,6 +51,14 @@ Optional: add a custom icon:
 ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work-icon.icns
 ```
 
+Or keep the Claude icon and just change its color, so you can tell the apps apart at a glance:
+
+```bash
+./claude-clone.sh --name "Claude Work" --tint red
+```
+
+`--tint` takes a color name (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `gray`), a hex color like `#c0392b`, or a hue in degrees (0–360). It needs Swift, which comes with the Xcode Command Line Tools.
+
 Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 
 ```bash
@@ -64,7 +72,7 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 
 1. Copies `/Applications/Claude.app` → `/Applications/<name>.app`
 2. Rewrites `CFBundleName`, `CFBundleDisplayName`, `CFBundleIdentifier` in `Info.plist`
-3. Swaps in your `.icns` icon (optional; handles the asset-catalog edge case)
+3. Swaps in your `.icns` icon, or a recolored copy of the Claude icon with `--tint` (optional; handles the asset-catalog edge case)
 4. **Wraps the executable** — replaces the real binary with a shell script that always passes `--user-data-dir` on launch (this is what makes Finder/Dock/Spotlight work without flags; the original binary is preserved as `<exe>.real`)
 5. Re-signs the bundle ad-hoc (`codesign --force --deep --sign -`)
 6. Refreshes the Launch Services and icon caches, restarts Dock and Finder
@@ -77,6 +85,7 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 |------|---------|-------------|
 | `--name NAME` | — | Name of the new app, e.g. `"Claude Work"` (**required**) |
 | `--icon PATH` | none | Custom `.icns` icon |
+| `--tint COLOR` | none | Recolor the original Claude icon (name, `#RRGGBB` or hue 0–360) |
 | `--data-dir PATH` | `~/Library/Application Support/<Name>` | Config directory for the new app |
 | `--source PATH` | `/Applications/Claude.app` | Source app to clone from |
 | `--update` | off | Replace an existing copy (use after each Claude release) |

@@ -9,6 +9,7 @@
 # Usage:
 #   ./claude-clone.sh --name "Claude Work"
 #   ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work.icns
+#   ./claude-clone.sh --name "Claude Work" --tint red
 #   ./claude-clone.sh --name "Claude Work" --update
 #   ./claude-clone.sh --cli claude-work
 #   ./claude-clone.sh --list
@@ -17,6 +18,9 @@
 # Options:
 #   --name NAME       Name of the new app, e.g. "Claude Work"  [required]
 #   --icon PATH       Custom .icns icon for the new app
+#   --tint COLOR      Recolor the original Claude icon: red, orange, yellow,
+#                     green, teal, cyan, blue, indigo, purple, magenta, pink,
+#                     gray, a hex color (#c0392b) or a hue in degrees (0-360)
 #   --data-dir PATH   Config dir (default: ~/Library/Application Support/<Name>)
 #   --source PATH     Source app (default: /Applications/Claude.app)
 #   --update          Re-clone after a Claude update (replaces the existing copy)
@@ -33,6 +37,7 @@ set -euo pipefail
 SOURCE_APP="/Applications/Claude.app"
 NAME=""
 ICON=""
+TINT=""
 DATA_DIR=""
 UPDATE=0
 NO_WRAP=0
@@ -51,6 +56,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --name)      NAME="${2:-}";       shift 2 ;;
     --icon)      ICON="${2:-}";       shift 2 ;;
+    --tint)      TINT="${2:-}";       shift 2 ;;
     --data-dir)  DATA_DIR="${2:-}";   shift 2 ;;
     --source)    SOURCE_APP="${2:-}"; shift 2 ;;
     --update)    UPDATE=1;            shift   ;;
@@ -126,6 +132,8 @@ fi
 [[ -n "$NAME" ]] || die "--name is required (e.g. --name \"Claude Work\")"
 [[ -d "$SOURCE_APP" ]] || die "source app not found: $SOURCE_APP (use --source PATH)"
 
+[[ -z "$ICON" || -z "$TINT" ]] || die "use either --icon or --tint, not both"
+
 TARGET_APP="/Applications/${NAME}.app"
 : "${DATA_DIR:=$HOME/Library/Application Support/${NAME}}"
 PLIST="$TARGET_APP/Contents/Info.plist"
@@ -137,6 +145,145 @@ echo "  Creating: $TARGET_APP"
 echo "  Config:   $DATA_DIR"
 echo "  Bundle:   $BUNDLE_ID"
 echo ""
+
+# ── 0. Optional: build a tinted copy of the original icon ─────────────────────
+# Runs before anything is copied, so a bad --tint value leaves nothing behind.
+# The hue of the icon's colored pixels is rotated to the requested color; white
+# and gray pixels (the sparkle, the shadow) keep their look.
+if [[ -n "$TINT" ]]; then
+  command -v swift >/dev/null 2>&1 \
+    || die "--tint needs Swift (install the Xcode Command Line Tools: xcode-select --install)"
+  TINT_DIR=$(mktemp -d -t claude-clone-tint)
+  trap 'rm -rf "$TINT_DIR"' EXIT
+  info "Tinting the Claude icon ($TINT)"
+  cat > "$TINT_DIR/tint.swift" <<'SWIFT'
+import AppKit
+import ImageIO
+
+func fail(_ m: String) -> Never {
+  FileHandle.standardError.write(("error: " + m + "\n").data(using: .utf8)!)
+  exit(1)
+}
+
+let args = CommandLine.arguments
+let appPath = args[1], tint = args[2].lowercased(), outPNG = args[3]
+
+// ── target hue (0...1), or grayscale ──
+let named: [String: Double] = [
+  "red": 0, "orange": 28, "yellow": 52, "green": 125, "teal": 172, "cyan": 190,
+  "blue": 218, "indigo": 245, "purple": 275, "magenta": 305, "pink": 335,
+]
+var targetHue = 0.0
+var grayscale = false
+if let h = named[tint] {
+  targetHue = h / 360
+} else if tint == "gray" || tint == "grey" {
+  grayscale = true
+} else if tint.hasPrefix("#"), tint.count == 7, let v = UInt32(tint.dropFirst(), radix: 16) {
+  let c = NSColor(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
+                  blue: CGFloat(v & 0xff) / 255, alpha: 1)
+  if c.saturationComponent < 0.1 { grayscale = true } else { targetHue = Double(c.hueComponent) }
+} else if let d = Double(tint), d >= 0, d <= 360 {
+  targetHue = d / 360
+} else {
+  fail("unknown --tint '\(args[2])': use a color name, #RRGGBB or a hue 0-360")
+}
+
+// ── load the source icon: the bundled .icns, else whatever macOS shows ──
+let S = 1024
+var source: CGImage?
+if let info = NSDictionary(contentsOfFile: appPath + "/Contents/Info.plist"),
+   var file = info["CFBundleIconFile"] as? String {
+  if !file.hasSuffix(".icns") { file += ".icns" }
+  let url = URL(fileURLWithPath: appPath + "/Contents/Resources/" + file)
+  if let src = CGImageSourceCreateWithURL(url as CFURL, nil) {
+    for i in 0..<CGImageSourceGetCount(src) {
+      if let im = CGImageSourceCreateImageAtIndex(src, i, nil), im.width > (source?.width ?? 0) {
+        source = im
+      }
+    }
+  }
+}
+if source == nil {
+  let img = NSWorkspace.shared.icon(forFile: appPath)
+  img.size = NSSize(width: S, height: S)
+  var r = NSRect(x: 0, y: 0, width: S, height: S)
+  source = img.cgImage(forProposedRect: &r, context: nil, hints: nil)
+}
+guard let src = source else { fail("could not read the icon of \(appPath)") }
+
+guard let ctx = CGContext(data: nil, width: S, height: S, bitsPerComponent: 8, bytesPerRow: S * 4,
+                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+else { fail("could not create a drawing context") }
+ctx.interpolationQuality = .high
+ctx.draw(src, in: CGRect(x: 0, y: 0, width: S, height: S))
+let px = ctx.data!.bindMemory(to: UInt8.self, capacity: S * S * 4)
+
+// Hue and saturation do not depend on brightness, so premultiplied values work as is.
+func toHSV(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
+  let mx = max(r, g, b), mn = min(r, g, b), d = mx - mn
+  var h = 0.0
+  if d > 0 {
+    if mx == r { h = (g - b) / d; if h < 0 { h += 6 } }
+    else if mx == g { h = (b - r) / d + 2 }
+    else { h = (r - g) / d + 4 }
+    h /= 6
+  }
+  return (h, mx == 0 ? 0 : d / mx, mx)
+}
+func toRGB(_ h: Double, _ s: Double, _ v: Double) -> (Double, Double, Double) {
+  let hh = (h - floor(h)) * 6, f = hh - floor(hh)
+  let p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f))
+  switch Int(hh) % 6 {
+  case 0: return (v, t, p)
+  case 1: return (q, v, p)
+  case 2: return (p, v, t)
+  case 3: return (p, q, v)
+  case 4: return (t, p, v)
+  default: return (v, p, q)
+  }
+}
+
+// Average hue of the clearly colored, opaque pixels (circular mean).
+var sx = 0.0, sy = 0.0
+for i in stride(from: 0, to: S * S * 4, by: 4) where px[i + 3] > 200 {
+  let (h, s, v) = toHSV(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+  if s > 0.3 && v > 60 { sx += cos(h * 2 * .pi); sy += sin(h * 2 * .pi) }
+}
+var meanHue = atan2(sy, sx) / (2 * .pi)
+if meanHue < 0 { meanHue += 1 }
+let shift = targetHue - meanHue
+
+for i in stride(from: 0, to: S * S * 4, by: 4) where px[i + 3] > 0 {
+  var (h, s, v) = toHSV(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+  if grayscale { s = 0 } else { h += shift }
+  let (r, g, b) = toRGB(h, s, v)
+  px[i] = UInt8(min(255, max(0, r.rounded())))
+  px[i + 1] = UInt8(min(255, max(0, g.rounded())))
+  px[i + 2] = UInt8(min(255, max(0, b.rounded())))
+}
+
+guard let out = ctx.makeImage(),
+      let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPNG) as CFURL,
+                                                 "public.png" as CFString, 1, nil)
+else { fail("could not write \(outPNG)") }
+CGImageDestinationAddImage(dest, out, nil)
+guard CGImageDestinationFinalize(dest) else { fail("could not write \(outPNG)") }
+SWIFT
+  swift "$TINT_DIR/tint.swift" "$SOURCE_APP" "$TINT" "$TINT_DIR/tinted.png" \
+    || die "could not tint the icon"
+  iconset="$TINT_DIR/tinted.iconset"
+  mkdir "$iconset"
+  for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz" "$TINT_DIR/tinted.png" --out "$iconset/icon_${sz}x${sz}.png" >/dev/null
+    sips -z $((sz * 2)) $((sz * 2)) "$TINT_DIR/tinted.png" \
+      --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$TINT_DIR/tinted.icns" || die "iconutil failed"
+  ICON="$TINT_DIR/tinted.icns"
+  ok "Tinted icon ready"
+fi
 
 # ── 1. Duplicate (or refresh) the app bundle ──────────────────────────────────
 if [[ $UPDATE -eq 1 && -d "$TARGET_APP" ]]; then
