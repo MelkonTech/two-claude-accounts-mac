@@ -135,8 +135,10 @@ if [[ -n "$REMOVE_NAME" ]]; then
   [[ -d "$target" ]] || die "app not found: $target"
   bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
          "$target/Contents/Info.plist" 2>/dev/null || true)
-  [[ "$bid" != "com.anthropic.claude" ]] \
-    || die "that looks like the original Claude.app — aborting to be safe"
+  # Only delete copies this script made: their app ID is com.anthropic.claude.<name>.
+  # The original Claude (com.anthropic.claudefordesktop) and anything else is refused.
+  [[ "$bid" == com.anthropic.claude.* ]] \
+    || die "$target was not made by this script (app ID: ${bid:-unknown}) — not removing it"
   printf 'Remove "%s" (%s)? [y/N] ' "$REMOVE_NAME" "$target"
   read -r ans
   [[ "$ans" =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
@@ -372,8 +374,11 @@ ok "Copied"
 # ── 2. Give the copy its own identity (CFBundleIdentifier is the key step) ───
 # Without a unique CFBundleIdentifier, macOS merges both apps into one Dock slot
 # and routes notifications to whichever opened last.
+# CFBundleName must stay as it is: Electron uses it to find its helper apps
+# ("<CFBundleName> Helper.app"), so renaming it crashes the copy at launch with
+# "FATAL: Unable to find helper app". The Dock and Finder use the .app name and
+# CFBundleDisplayName instead.
 info "Setting bundle identity"
-/usr/libexec/PlistBuddy -c "Set :CFBundleName '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName '$NAME'" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string '$NAME'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier '$BUNDLE_ID'" "$PLIST"
@@ -418,8 +423,7 @@ fi
 # Sign INSIDE-OUT, deepest nested code first, the outer .app last. Apple has
 # deprecated `codesign --deep` for signing — it silently mis-orders or skips
 # nested helpers, leaving Anthropic's Developer-ID + hardened-runtime signature
-# on a helper under an ad-hoc parent. That mismatch is what produces the
-# "broken code signature / unable to find helper app (Electron FATAL)" crash.
+# on a helper under an ad-hoc parent, which macOS then refuses to launch.
 # Signing each component explicitly, innermost first, avoids it entirely.
 info "Re-signing ad-hoc (inside-out)"
 # 5a. nested frameworks
@@ -516,5 +520,7 @@ if [[ $AUTO_UPDATE -eq 1 || $IF_CHANGED -eq 1 ]]; then
 else
   echo "    • Re-run with --update after each Claude release (or add --auto-update)."
 fi
-echo "    • If a fresh login routes to the wrong window, fully quit the other Claude first."
+echo "    • Signing in from the browser opens the original Claude, not this copy."
+echo "      Right-click the page's \"Open Claude\" button, copy the link, then run:"
+echo "        open -a \"$TARGET_APP\" 'PASTE-LINK-HERE'"
 echo ""
