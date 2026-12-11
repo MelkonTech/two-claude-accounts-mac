@@ -57,7 +57,16 @@ Or keep the Claude icon and just change its color, so you can tell the apps apar
 ./claude-clone.sh --name "Claude Work" --tint red
 ```
 
-`--tint` takes a color name (`red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `gray`), a hex color like `#c0392b`, or a hue in degrees (0–360). It needs Swift, which comes with the Xcode Command Line Tools.
+`--tint` takes:
+
+- a basic color, which changes only the hue and keeps the icon's brightness: `red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `gray`
+- a shade, which also matches its darkness: `burgundy`, `maroon`, `wine`, `crimson`, `brown`, `gold`, `coral`, `olive`, `forest`, `navy`, `slate`, `charcoal`
+- any hex color, matched the same way: `--tint '#800020'`
+- a hue in degrees (0–360)
+
+The white sparkle stays white. `--tint none` goes back to the stock icon. It needs Swift, which comes with the Xcode Command Line Tools.
+
+The script remembers each copy's data dir, tint and icon (in `~/Library/Application Support/claude-clone/`), so `--update` and `--auto-update` rebuild it the same way. Pass a new `--tint`, `--icon` or `--data-dir` with `--update` to change them.
 
 Keep the copy up to date automatically after each Claude update:
 
@@ -93,10 +102,10 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 |------|---------|-------------|
 | `--name NAME` | — | Name of the new app, e.g. `"Claude Work"` (**required**) |
 | `--icon PATH` | none | Custom `.icns` icon |
-| `--tint COLOR` | none | Recolor the original Claude icon (name, `#RRGGBB` or hue 0–360) |
+| `--tint COLOR` | none | Recolor the original Claude icon (name, shade, `#RRGGBB` or hue 0–360; `none` for stock) |
 | `--data-dir PATH` | `~/Library/Application Support/<Name>` | Config directory for the new app |
 | `--source PATH` | `/Applications/Claude.app` | Source app to clone from |
-| `--update` | off | Replace an existing copy (use after each Claude release) |
+| `--update` | off | Replace an existing copy (use after each Claude release); keeps its remembered data dir, tint and icon |
 | `--no-wrap` | off | Skip the launcher wrapper; print the `open --args` command instead |
 | `--auto-update` | off | Rebuild the copy by itself after each Claude update |
 | `--stop-auto-update NAME` | — | Turn auto-update off for a copy (keeps the app) |

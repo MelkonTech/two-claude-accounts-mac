@@ -22,10 +22,14 @@
 #   --icon PATH       Custom .icns icon for the new app
 #   --tint COLOR      Recolor the original Claude icon: red, orange, yellow,
 #                     green, teal, cyan, blue, indigo, purple, magenta, pink,
-#                     gray, a hex color (#c0392b) or a hue in degrees (0-360)
+#                     gray, a hex color (#c0392b) or a hue in degrees (0-360).
+#                     Darker shades: burgundy, maroon, wine, crimson, brown,
+#                     gold, coral, olive, forest, navy, slate, charcoal.
+#                     "--tint none" or "--icon none" goes back to the stock icon.
 #   --data-dir PATH   Config dir (default: ~/Library/Application Support/<Name>)
 #   --source PATH     Source app (default: /Applications/Claude.app)
-#   --update          Re-clone after a Claude update (replaces the existing copy)
+#   --update          Re-clone after a Claude update (replaces the existing copy;
+#                     keeps the copy's data dir, tint and icon unless you pass new ones)
 #   --no-wrap         Skip wrapper executable; print open command instead
 #   --auto-update     Rebuild this copy by itself whenever Claude updates
 #   --stop-auto-update NAME  Turn auto-update off for a copy (keeps the app)
@@ -80,6 +84,15 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 
 # True if the copy's main process is running.
 app_running() { pgrep -f "$1/Contents/MacOS/" >/dev/null 2>&1; }
+
+# Each copy's options are remembered here, so --update and the auto-update job
+# rebuild it the same way: ~/Library/Application Support/claude-clone/<name>.plist
+settings_file() { echo "$SUPPORT_DIR/$(slugify "$1").plist"; }
+get_setting() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || true; }
+put_setting() {   # file key value (an empty value removes the key)
+  plutil -remove "$2" "$1" >/dev/null 2>&1 || true
+  [[ -z "$3" ]] || plutil -insert "$2" -string "$3" "$1"
+}
 
 bundle_version() {
   /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Contents/Info.plist" 2>/dev/null \
@@ -143,6 +156,7 @@ if [[ -n "$REMOVE_NAME" ]]; then
   read -r ans
   [[ "$ans" =~ ^[Yy] ]] || { echo "Cancelled."; exit 0; }
   remove_agent "$REMOVE_NAME" && ok "Auto-update turned off"
+  rm -f "$(settings_file "$REMOVE_NAME")"
   rm -rf "$target"
   "$LSREGISTER" -u "$target" 2>/dev/null || true
   killall Dock Finder 2>/dev/null || true
@@ -186,12 +200,33 @@ fi
 [[ -d "$SOURCE_APP" ]] || die "source app not found: $SOURCE_APP (use --source PATH)"
 
 [[ -z "$ICON" || -z "$TINT" ]] || die "use either --icon or --tint, not both"
-if [[ -n "$ICON" ]]; then
-  [[ -f "$ICON" ]] || die "icon not found: $ICON"
-  ICON="$(cd "$(dirname "$ICON")" && pwd)/$(basename "$ICON")"   # absolute, for the job
-fi
 
 TARGET_APP="/Applications/${NAME}.app"
+SETTINGS=$(settings_file "$NAME")
+
+# On --update, fill in whatever wasn't passed from what this copy was built with.
+if [[ $UPDATE -eq 1 ]]; then
+  if [[ -f "$SETTINGS" ]]; then
+    [[ -n "$DATA_DIR" ]] || DATA_DIR=$(get_setting "$SETTINGS" DataDir)
+    if [[ -z "$TINT" && -z "$ICON" ]]; then
+      TINT=$(get_setting "$SETTINGS" Tint)
+      ICON=$(get_setting "$SETTINGS" Icon)
+    fi
+  elif [[ -z "$DATA_DIR" ]]; then
+    # Copy made before settings were remembered: read the data dir from its launcher.
+    real=$(ls "$TARGET_APP/Contents/MacOS/"*.real 2>/dev/null | head -1 || true)
+    [[ -z "$real" ]] \
+      || DATA_DIR=$(sed -n 's/.*--user-data-dir="\([^"]*\)".*/\1/p' "${real%.real}" | head -1)
+  fi
+fi
+[[ "$TINT" == none ]] && TINT=""
+[[ "$ICON" == none ]] && ICON=""
+if [[ -n "$ICON" ]]; then
+  [[ -f "$ICON" ]] || die "icon not found: $ICON"
+  ICON="$(cd "$(dirname "$ICON")" && pwd)/$(basename "$ICON")"   # absolute, to remember
+fi
+USER_ICON="$ICON"   # step 0 points ICON at the tinted file; remember the user's one
+
 : "${DATA_DIR:=$HOME/Library/Application Support/${NAME}}"
 PLIST="$TARGET_APP/Contents/Info.plist"
 BUNDLE_ID="com.anthropic.claude.$(slugify "$NAME")"
@@ -252,25 +287,39 @@ func fail(_ m: String) -> Never {
 let args = CommandLine.arguments
 let appPath = args[1], tint = args[2].lowercased(), outPNG = args[3]
 
-// ── target hue (0...1), or grayscale ──
+// ── target color ──
+// Plain names and hue numbers only change the hue (the icon keeps its brightness).
+// Hex colors and the shade names below match the color's darkness and intensity too.
+let shades: [String: String] = [
+  "burgundy": "#800020", "maroon": "#800000", "wine": "#722f37", "crimson": "#dc143c",
+  "brown": "#8b4513", "gold": "#d4a017", "coral": "#ff7f50", "olive": "#808000",
+  "forest": "#228b22", "navy": "#1f3a93", "slate": "#5a6b7d", "charcoal": "#3c3c3c",
+]
 let named: [String: Double] = [
   "red": 0, "orange": 28, "yellow": 52, "green": 125, "teal": 172, "cyan": 190,
   "blue": 218, "indigo": 245, "purple": 275, "magenta": 305, "pink": 335,
 ]
 var targetHue = 0.0
 var grayscale = false
+var matchShade = false
+var targetS = 0.0, targetV = 0.0
+let spec = shades[tint] ?? tint
 if let h = named[tint] {
   targetHue = h / 360
 } else if tint == "gray" || tint == "grey" {
   grayscale = true
-} else if tint.hasPrefix("#"), tint.count == 7, let v = UInt32(tint.dropFirst(), radix: 16) {
+} else if spec.hasPrefix("#"), spec.count == 7, let v = UInt32(spec.dropFirst(), radix: 16) {
   let c = NSColor(srgbRed: CGFloat((v >> 16) & 0xff) / 255, green: CGFloat((v >> 8) & 0xff) / 255,
                   blue: CGFloat(v & 0xff) / 255, alpha: 1)
   if c.saturationComponent < 0.1 { grayscale = true } else { targetHue = Double(c.hueComponent) }
+  matchShade = true
+  targetS = Double(c.saturationComponent)
+  targetV = Double(c.brightnessComponent)
 } else if let d = Double(tint), d >= 0, d <= 360 {
   targetHue = d / 360
 } else {
-  fail("unknown --tint '\(args[2])': use a color name, #RRGGBB or a hue 0-360")
+  let names = (named.keys.sorted() + ["gray"] + shades.keys.sorted()).joined(separator: ", ")
+  fail("unknown --tint '\(args[2])'. Use a hex color like #800020, a hue 0-360, or one of: \(names)")
 }
 
 // ── load the source icon: the bundled .icns, else whatever macOS shows ──
@@ -329,18 +378,30 @@ func toRGB(_ h: Double, _ s: Double, _ v: Double) -> (Double, Double, Double) {
   }
 }
 
-// Average hue of the clearly colored, opaque pixels (circular mean).
-var sx = 0.0, sy = 0.0
+// Average hue (circular mean), saturation and brightness of the clearly
+// colored, opaque pixels: the icon's background color.
+var sx = 0.0, sy = 0.0, sumS = 0.0, sumV = 0.0, n = 0.0
 for i in stride(from: 0, to: S * S * 4, by: 4) where px[i + 3] > 200 {
   let (h, s, v) = toHSV(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
-  if s > 0.3 && v > 60 { sx += cos(h * 2 * .pi); sy += sin(h * 2 * .pi) }
+  if s > 0.3 && v > 60 {
+    sx += cos(h * 2 * .pi); sy += sin(h * 2 * .pi); sumS += s; sumV += v / 255; n += 1
+  }
 }
 var meanHue = atan2(sy, sx) / (2 * .pi)
 if meanHue < 0 { meanHue += 1 }
 let shift = targetHue - meanHue
+let ratioS = n > 0 && matchShade ? targetS / (sumS / n) : 1
+let ratioV = n > 0 && matchShade ? targetV / (sumV / n) : 1
 
 for i in stride(from: 0, to: S * S * 4, by: 4) where px[i + 3] > 0 {
   var (h, s, v) = toHSV(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+  // How "colored" this pixel is: the white sparkle and gray shadow get ~0, so
+  // they keep their look while the background takes the new shade.
+  let w = min(1, s / 0.3)
+  if matchShade {
+    v = min(Double(px[i + 3]), v * (1 + w * (ratioV - 1)))
+    s = min(1, s * (1 + w * (ratioS - 1)))
+  }
   if grayscale { s = 0 } else { h += shift }
   let (r, g, b) = toRGB(h, s, v)
   px[i] = UInt8(min(255, max(0, r.rounded())))
@@ -462,6 +523,15 @@ info "Refreshing Launch Services and icon caches"
 killall Dock Finder 2>/dev/null || true
 ok "Caches refreshed"
 
+# ── 6b. Remember this copy's options for --update and auto-update ─────────────
+mkdir -p "$SUPPORT_DIR"
+[[ -f "$SETTINGS" ]] || printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+  '<plist version="1.0"><dict/></plist>' > "$SETTINGS"
+put_setting "$SETTINGS" DataDir "$DATA_DIR"
+put_setting "$SETTINGS" Tint "$TINT"
+put_setting "$SETTINGS" Icon "$( [[ -z "$TINT" ]] && echo "$USER_ICON" )"
+
 # ── 7. Optional: auto-update job ──────────────────────────────────────────────
 # A LaunchAgent that runs this script with --update --if-changed whenever
 # Claude.app changes (plus every 30 minutes, in case a change was missed or the
@@ -475,10 +545,9 @@ if [[ $AUTO_UPDATE -eq 1 ]]; then
   [[ "$self" == "$job_script" ]] || cp "$self" "$job_script"
   chmod +x "$job_script"
 
-  job_args=(/bin/bash "$job_script" --name "$NAME" --data-dir "$DATA_DIR"
-            --source "$SOURCE_APP" --update --if-changed)
-  [[ -n "$TINT" ]] && job_args+=(--tint "$TINT")
-  [[ -n "$ICON" && -z "$TINT" ]] && job_args+=(--icon "$ICON")
+  # Data dir, tint and icon come from the remembered settings, so a later
+  # manual --update with a new tint is kept by the job too.
+  job_args=(/bin/bash "$job_script" --name "$NAME" --source "$SOURCE_APP" --update --if-changed)
   [[ $NO_WRAP -eq 1 ]] && job_args+=(--no-wrap)
 
   agent=$(agent_plist "$NAME")
