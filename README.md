@@ -15,7 +15,7 @@ Claude Desktop has no account switcher. Claude Code (the CLI) keeps all of its s
 
 ## The solution
 
-A macOS `.app` is just a folder. Its identity lives in `Contents/Info.plist`. Duplicate Claude, give the copy a unique `CFBundleIdentifier` (the step every other guide misses — without it macOS merges both apps into one Dock slot and routes logins to whichever opened last), wrap its executable so `--user-data-dir` is injected on every open, re-sign ad-hoc, and you have two fully independent Claude installs.
+A macOS `.app` is just a folder. Its identity lives in `Contents/Info.plist`. Duplicate Claude, give the copy a unique `CFBundleIdentifier` (the step every other guide misses — without it macOS treats both as the same app and merges them into one Dock slot), wrap its executable so `--user-data-dir` is injected on every open, re-sign ad-hoc, and you have two fully independent Claude installs.
 
 ---
 
@@ -51,6 +51,31 @@ Optional: add a custom icon:
 ./claude-clone.sh --name "Claude Work" --icon ~/Pictures/work-icon.icns
 ```
 
+Or keep the Claude icon and just change its color, so you can tell the apps apart at a glance:
+
+```bash
+./claude-clone.sh --name "Claude Work" --tint red
+```
+
+`--tint` takes:
+
+- a basic color, which changes only the hue and keeps the icon's brightness: `red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `blue`, `indigo`, `purple`, `magenta`, `pink`, `gray`
+- a shade, which also matches its darkness: `burgundy`, `maroon`, `wine`, `crimson`, `brown`, `gold`, `coral`, `olive`, `forest`, `navy`, `slate`, `charcoal`
+- any hex color, matched the same way: `--tint '#800020'`
+- a hue in degrees (0–360)
+
+The white sparkle stays white. `--tint none` goes back to the stock icon. It needs Swift, which comes with the Xcode Command Line Tools.
+
+The script remembers each copy's data dir, tint and icon (in `~/Library/Application Support/claude-clone/`), so `--update` and `--auto-update` rebuild it the same way. Pass a new `--tint`, `--icon` or `--data-dir` with `--update` to change them.
+
+Keep the copy up to date automatically after each Claude update:
+
+```bash
+./claude-clone.sh --name "Claude Work" --tint red --auto-update
+```
+
+This installs a small background job (a LaunchAgent) that rebuilds the copy with the same options whenever Claude updates. It checks when Claude's app changes, every 30 minutes, and at login, and does nothing unless Claude's version differs from the copy's. If the copy is open, it shows a notification and tries again after you quit it. It also rebuilds the copy if it ever finds it replaced by a stock Claude (for example by the copy's own updater), which would otherwise make it open the original's data. Your logins and settings live in the config dir, so a rebuild doesn't sign you out. The Dock and Finder restart briefly after each rebuild. Turn it off with `./claude-clone.sh --stop-auto-update "Claude Work"`; `--remove` also turns it off. The log is in `~/Library/Logs/claude-clone-<name>.log`.
+
 Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 
 ```bash
@@ -63,10 +88,10 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 ## What the script does
 
 1. Copies `/Applications/Claude.app` → `/Applications/<name>.app`
-2. Rewrites `CFBundleName`, `CFBundleDisplayName`, `CFBundleIdentifier` in `Info.plist`
-3. Swaps in your `.icns` icon (optional; handles the asset-catalog edge case)
+2. Rewrites `CFBundleDisplayName` and `CFBundleIdentifier` in `Info.plist` (it leaves `CFBundleName` alone — Electron needs it to find its helper apps)
+3. Swaps in your `.icns` icon, or a recolored copy of the Claude icon with `--tint` (optional; handles the asset-catalog edge case)
 4. **Wraps the executable** — replaces the real binary with a shell script that always passes `--user-data-dir` on launch (this is what makes Finder/Dock/Spotlight work without flags; the original binary is preserved as `<exe>.real`)
-5. Re-signs the bundle ad-hoc (`codesign --force --deep --sign -`)
+5. Re-signs the bundle ad-hoc, inside-out (nested frameworks and helpers first, the app last), then verifies the signature
 6. Refreshes the Launch Services and icon caches, restarts Dock and Finder
 
 ---
@@ -77,13 +102,16 @@ Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 |------|---------|-------------|
 | `--name NAME` | — | Name of the new app, e.g. `"Claude Work"` (**required**) |
 | `--icon PATH` | none | Custom `.icns` icon |
+| `--tint COLOR` | none | Recolor the original Claude icon (name, shade, `#RRGGBB` or hue 0–360; `none` for stock) |
 | `--data-dir PATH` | `~/Library/Application Support/<Name>` | Config directory for the new app |
 | `--source PATH` | `/Applications/Claude.app` | Source app to clone from |
-| `--update` | off | Replace an existing copy (use after each Claude release) |
+| `--update` | off | Replace an existing copy (use after each Claude release); keeps its remembered data dir, tint and icon |
 | `--no-wrap` | off | Skip the launcher wrapper; print the `open --args` command instead |
+| `--auto-update` | off | Rebuild the copy by itself after each Claude update |
+| `--stop-auto-update NAME` | — | Turn auto-update off for a copy (keeps the app) |
 | `--cli ALIAS` | — | Add a `CLAUDE_CONFIG_DIR` shell alias only (no app cloning) |
 | `--list` | — | List all cloned Claude apps in `/Applications` |
-| `--remove NAME` | — | Remove a cloned app by name (prompts for confirmation) |
+| `--remove NAME` | — | Remove a cloned app by name and its auto-update (prompts for confirmation) |
 | `-h, --help` | — | Show usage |
 
 ---
@@ -169,13 +197,39 @@ The only shared resource is the Claude Code **binary** (`~/.local/bin/claude`). 
 sudo find /private/var/folders -name "com.apple.iconservices" -exec rm -rf {} + 2>/dev/null; killall Dock
 ```
 
-**Auto-updates don't apply to the clone** — Claude's built-in updater only patches the original `/Applications/Claude.app`. Re-run the script with `--update` after each Claude release:
+**Auto-updates don't apply to the clone** — Claude's built-in updater only patches the original `/Applications/Claude.app`. Re-run the script with `--update` after each Claude release, or add `--auto-update` once to have it done for you:
+
+```bash
+./claude-clone.sh --name "Claude Work" --update --auto-update
+```
+
+**Signing in opens the original Claude instead of the copy** — When you sign in, the browser sends you back to the app with a `claude://` link. Every copy of Claude can open those links, but macOS sends them to one default app — the original `/Applications/Claude.app` — and launches it even if it is closed. So quitting the other Claude does not help. Send the link to the copy yourself:
+
+1. Open the copy (e.g. "Claude Work") and start signing in. Finish the steps in the browser.
+2. When the page shows the **Open Claude** button, right-click it and choose **Copy Link** (don't click it).
+3. Paste the link into this command and run it:
+
+   ```bash
+   open -a "/Applications/Claude Work.app" 'claude://…the link you copied…'
+   ```
+
+`open -a` hands the link to the app you name instead of the default. You only need to do this once per copy; after that it stays signed in.
+
+To see which app macOS currently sends `claude://` links to:
+
+```bash
+swift -e 'import AppKit; print(NSWorkspace.shared.urlForApplication(toOpen: URL(string: "claude://")!)?.path ?? "none")'
+```
+
+**The copy crashes at launch with `FATAL: Unable to find helper app`** — Copies made by older versions of this script renamed `CFBundleName`. Electron uses that name to find its helper apps (`Claude Helper.app`), so it can't find them and quits. Quit the copy and rebuild it with the current script (your sign-in is kept):
 
 ```bash
 ./claude-clone.sh --name "Claude Work" --update
 ```
 
-**Login lands in the wrong window** — Claude authenticates via `claude://` deep links. With two instances open, macOS can route the login callback to whichever app registered last. Fix: fully quit the other Claude (`Cmd+Q`) while signing in to a fresh install.
+**Can I stop a copy from updating itself?** — Not per copy. Claude's "disable auto-updates" setting only takes effect as an IT-managed policy (`/Library/Managed Preferences`), which applies to every copy *and* the original. Some tools write `disableAutoUpdates` into `<data dir>-3p/configLibrary`, but Claude reads that folder only in third-party (Bedrock/Vertex) mode, so it does nothing for a normal sign-in. Use `--auto-update` instead: if a copy is ever replaced by a stock Claude, the next check rebuilds it.
+
+**`--remove` refuses an app** — `--remove` only deletes copies made by this script (app ID `com.anthropic.claude.<name>`). It refuses the original Claude and copies made by hand or by other tools. Delete those yourself in Finder if you mean to.
 
 **Wrapper and the update cycle** — `--update` removes the old app and re-copies. This destroys the wrapper. The script recreates it automatically on every run, so this is handled for you.
 
@@ -190,7 +244,7 @@ Yes — run the script again with a different `--name` for each additional accou
 Yes. Ad-hoc re-signing (`codesign --sign -`) works on both Apple Silicon and Intel.
 
 **Will this break after a Claude Desktop update?**
-The cloned app does not auto-update. Re-run `./claude-clone.sh --name "Claude Work" --update` after each Claude update.
+The cloned app does not update itself. Re-run `./claude-clone.sh --name "Claude Work" --update` after each Claude update, or add `--auto-update` so it is rebuilt automatically.
 
 **Is this against Anthropic's terms of service?**
 This tool edits a copy of your own locally installed software. It does not modify the original app and does not redistribute any Anthropic software. It is a personal-use convenience tool.
@@ -213,7 +267,7 @@ cp -R "/Applications/Claude.app" "/Applications/Claude Work.app"
 plist="/Applications/Claude Work.app/Contents/Info.plist"
 
 # 2. Set identity
-/usr/libexec/PlistBuddy -c "Set :CFBundleName 'Claude Work'" "$plist"
+# Don't change CFBundleName: Electron uses it to find "Claude Helper.app"
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Claude Work'" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier 'com.anthropic.claude.work'" "$plist"
 
