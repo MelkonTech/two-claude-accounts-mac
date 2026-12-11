@@ -199,8 +199,17 @@ BUNDLE_ID="com.anthropic.claude.$(slugify "$NAME")"
 # ── --if-changed (auto-update job): rebuild only when Claude has a new version ─
 if [[ $IF_CHANGED -eq 1 ]]; then
   [[ -d "$TARGET_APP" ]] || { echo "$(date): $TARGET_APP is gone; nothing to do"; exit 0; }
-  [[ "$(bundle_version "$SOURCE_APP")" != "$(bundle_version "$TARGET_APP")" ]] || exit 0
-  echo "$(date): Claude changed ($(bundle_version "$TARGET_APP") -> $(bundle_version "$SOURCE_APP"))"
+  # Rebuild when Claude has a new version, or when the copy is no longer ours:
+  # if the copy's own updater ever replaces it with a stock Claude, it loses its
+  # app ID and launcher (and would open the original's data).
+  cur_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST" 2>/dev/null || true)
+  if [[ "$cur_id" != "$BUNDLE_ID" ]]; then
+    echo "$(date): copy was replaced by a stock Claude (app ID: ${cur_id:-none}); rebuilding"
+  elif [[ "$(bundle_version "$SOURCE_APP")" != "$(bundle_version "$TARGET_APP")" ]]; then
+    echo "$(date): Claude changed ($(bundle_version "$TARGET_APP") -> $(bundle_version "$SOURCE_APP"))"
+  else
+    exit 0
+  fi
   sleep 30   # let Claude's own updater finish replacing the app
   if app_running "$TARGET_APP"; then
     echo "$(date): \"$NAME\" is open; will retry later"

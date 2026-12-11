@@ -65,7 +65,7 @@ Keep the copy up to date automatically after each Claude update:
 ./claude-clone.sh --name "Claude Work" --tint red --auto-update
 ```
 
-This installs a small background job (a LaunchAgent) that rebuilds the copy with the same options whenever Claude updates. It checks when Claude's app changes, every 30 minutes, and at login, and does nothing unless Claude's version differs from the copy's. If the copy is open, it shows a notification and tries again after you quit it. Your logins and settings live in the config dir, so a rebuild doesn't sign you out. The Dock and Finder restart briefly after each rebuild. Turn it off with `./claude-clone.sh --stop-auto-update "Claude Work"`; `--remove` also turns it off. The log is in `~/Library/Logs/claude-clone-<name>.log`.
+This installs a small background job (a LaunchAgent) that rebuilds the copy with the same options whenever Claude updates. It checks when Claude's app changes, every 30 minutes, and at login, and does nothing unless Claude's version differs from the copy's. If the copy is open, it shows a notification and tries again after you quit it. It also rebuilds the copy if it ever finds it replaced by a stock Claude (for example by the copy's own updater), which would otherwise make it open the original's data. Your logins and settings live in the config dir, so a rebuild doesn't sign you out. The Dock and Finder restart briefly after each rebuild. Turn it off with `./claude-clone.sh --stop-auto-update "Claude Work"`; `--remove` also turns it off. The log is in `~/Library/Logs/claude-clone-<name>.log`.
 
 Prefer the terminal only? Add a `CLAUDE_CONFIG_DIR` alias instead:
 
@@ -217,6 +217,8 @@ swift -e 'import AppKit; print(NSWorkspace.shared.urlForApplication(toOpen: URL(
 ```bash
 ./claude-clone.sh --name "Claude Work" --update
 ```
+
+**Can I stop a copy from updating itself?** — Not per copy. Claude's "disable auto-updates" setting only takes effect as an IT-managed policy (`/Library/Managed Preferences`), which applies to every copy *and* the original. Some tools write `disableAutoUpdates` into `<data dir>-3p/configLibrary`, but Claude reads that folder only in third-party (Bedrock/Vertex) mode, so it does nothing for a normal sign-in. Use `--auto-update` instead: if a copy is ever replaced by a stock Claude, the next check rebuilds it.
 
 **`--remove` refuses an app** — `--remove` only deletes copies made by this script (app ID `com.anthropic.claude.<name>`). It refuses the original Claude and copies made by hand or by other tools. Delete those yourself in Finder if you mean to.
 
